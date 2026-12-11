@@ -121,35 +121,62 @@ def compute_live_intervals(
     return intervals
 
 
+def allocate_scratch(
+    intervals: dict[str, tuple[int, int, int]]
+) -> dict[str, int]:
+
+    scratch = {}
+    active = []
+
+    ordered = sorted(
+        intervals.items(),
+        key=lambda item: (item[1][0], -item[1][2], item[0])
+    )
+
+    for name, (start, end, width) in ordered:
+
+        # Remove values whose lifetimes have ended.
+        active = [
+            (live_end, addr, size)
+            for live_end, addr, size in active
+            if live_end >= start
+        ]
+
+        alignment = machine.VLEN if width == machine.VLEN else 1
+
+        # Find the first available aligned address.
+        address = 0
+
+        while address + width <= machine.SCRATCH_WORDS:
+
+            overlaps = any(
+                address < addr + size
+                and addr < address + width
+                for _, addr, size in active
+            )
+
+            if not overlaps:
+                break
+
+            address += alignment
+
+        if address + width > machine.SCRATCH_WORDS:
+            raise machine.CompileError(
+                f"Unable to allocate scratch for {name}"
+            )
+
+        scratch[name] = address
+        active.append((end, address, width))
+
+    return scratch
+
+
 def compile_program(program: dict) -> dict:
     """Compile one validated IR program into scratch allocations and bundles."""
 
-    # A simple non-overlapping allocation. Vectors are placed first so their
-    # alignment does not create holes between scalar values.
-    scratch: dict[str, int] = {}
-    cursor = 0
-    operations = program["operations"]
-
-    for result_kind in ("vector", "scalar"):
-        for operation in operations:
-            spec = machine.OP_SPECS[operation["op"]]
-            if spec["result"] != result_kind:
-                continue
-            dest = operation["dest"]
-            if result_kind == "vector":
-                cursor = machine.align_up(cursor, machine.VLEN)
-                scratch[dest] = cursor
-                cursor += machine.VLEN
-            else:
-                scratch[dest] = cursor
-                cursor += 1
-
-    if cursor > machine.SCRATCH_WORDS:
-        raise machine.CompileError(
-            f"program requires {cursor} scratch words, limit is {machine.SCRATCH_WORDS}"
-        )
-
     bundles = schedule_operations(program)
+    intervals = compute_live_intervals(program, bundles)
+    scratch = allocate_scratch(intervals)
 
     return {"scratch": scratch, "bundles": bundles}
 
