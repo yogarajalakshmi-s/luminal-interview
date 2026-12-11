@@ -41,6 +41,47 @@ def build_dependencies(program: dict) -> dict[int, dict[int, int]]:
     return dependencies
 
 
+def schedule_operations(program: dict) -> list[dict]:
+    operations = program["operations"]
+    dependencies = build_dependencies(program)
+
+    unscheduled = {op["id"] for op in operations}
+    issue_cycles = {}
+    bundles = []
+    cycle = 0
+
+    while unscheduled:
+        bundle = {}
+
+        for op_id in sorted(unscheduled):
+            operation = operations[op_id]
+            spec = machine.OP_SPECS[operation["op"]]
+            engine = spec["engine"]
+
+            ready = all(
+                pred_id in issue_cycles
+                and cycle >= issue_cycles[pred_id] + delay
+                for pred_id, delay in dependencies[op_id].items()
+            )
+
+            if not ready:
+                continue
+
+            if len(bundle.get(engine, [])) >= machine.ENGINE_LIMITS[engine]:
+                continue
+
+            bundle.setdefault(engine, []).append(op_id)
+            issue_cycles[op_id] = cycle
+
+        for op_ids in bundle.values():
+            unscheduled.difference_update(op_ids)
+
+        bundles.append(bundle)
+        cycle += 1
+
+    return bundles
+
+
 def compile_program(program: dict) -> dict:
     """Compile one validated IR program into scratch allocations and bundles."""
 
@@ -69,32 +110,7 @@ def compile_program(program: dict) -> dict:
             f"program requires {cursor} scratch words, limit is {machine.SCRATCH_WORDS}"
         )
 
-    # Serial, source-order scheduling with explicit latency stalls. This is a
-    # correct baseline, but it leaves almost all VLIW slots empty.
-    bundles: list[dict[str, list[int]]] = []
-    issue_cycle: dict[int, int] = {}
-    producer = machine.producer_map(program)
-
-    for operation in operations:
-        spec = machine.OP_SPECS[operation["op"]]
-        earliest = len(bundles)
-
-        for arg in operation.get("args", []):
-            pred_id = producer[arg]
-            pred = operations[pred_id]
-            earliest = max(
-                earliest,
-                issue_cycle[pred_id] + machine.OP_SPECS[pred["op"]]["latency"],
-            )
-
-        for pred_id in machine.memory_predecessors(program, operation["id"]):
-            earliest = max(earliest, issue_cycle[pred_id] + 1)
-
-        while len(bundles) < earliest:
-            bundles.append({})
-
-        bundles.append({spec["engine"]: [operation["id"]]})
-        issue_cycle[operation["id"]] = earliest
+    bundles = schedule_operations(program)
 
     return {"scratch": scratch, "bundles": bundles}
 
