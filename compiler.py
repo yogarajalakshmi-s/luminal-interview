@@ -31,6 +31,11 @@ def build_dependencies(program: dict) -> dict[int, dict[int, int]]:
 
             predecessors[pred_id] = latency
 
+        for pred_id in machine.memory_predecessors(program, op_id):
+            predecessors[pred_id] = max(
+                predecessors.get(pred_id, 0), 1
+            )
+
         dependencies[op_id] = predecessors
 
     return dependencies
