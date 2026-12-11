@@ -82,6 +82,45 @@ def schedule_operations(program: dict) -> list[dict]:
     return bundles
 
 
+def compute_live_intervals(
+    program: dict, bundles: list[dict]
+) -> dict[str, tuple[int, int, int]]:
+
+    operations = program["operations"]
+    issue_cycles = {}
+    intervals = {}
+
+    # Map each operation to its scheduled cycle.
+    for cycle, bundle in enumerate(bundles):
+        for op_ids in bundle.values():
+            for op_id in op_ids:
+                issue_cycles[op_id] = cycle
+
+    # Initialize lifetimes using result write cycles.
+    for operation in operations:
+        spec = machine.OP_SPECS[operation["op"]]
+        result_kind = spec["result"]
+
+        if result_kind not in ("scalar", "vector"):
+            continue
+
+        dest = operation["dest"]
+        start = issue_cycles[operation["id"]] + spec["latency"]
+        width = machine.VLEN if result_kind == "vector" else 1
+
+        intervals[dest] = (start, start, width)
+
+    # Extend lifetimes to include the last consumer.
+    for operation in operations:
+        cycle = issue_cycles[operation["id"]]
+
+        for arg in operation.get("args", []):
+            start, end, width = intervals[arg]
+            intervals[arg] = (start, max(end, cycle), width)
+
+    return intervals
+
+
 def compile_program(program: dict) -> dict:
     """Compile one validated IR program into scratch allocations and bundles."""
 
