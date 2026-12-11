@@ -15,6 +15,27 @@ import sys
 import machine
 
 
+def build_dependencies(program: dict) -> dict[int, dict[int, int]]:
+    operations = program["operations"]
+    producers = machine.producer_map(program)
+    dependencies = {}
+
+    for operation in operations:
+        op_id = operation["id"]
+        predecessors = {}
+
+        for arg in operation.get("args", []):
+            pred_id = producers[arg]
+            pred_op = operations[pred_id]
+            latency = machine.OP_SPECS[pred_op["op"]]["latency"]
+
+            predecessors[pred_id] = latency
+
+        dependencies[op_id] = predecessors
+
+    return dependencies
+
+
 def compile_program(program: dict) -> dict:
     """Compile one validated IR program into scratch allocations and bundles."""
 
