@@ -41,9 +41,41 @@ def build_dependencies(program: dict) -> dict[int, dict[int, int]]:
     return dependencies
 
 
+def compute_priorities(
+    program: dict,
+    dependencies: dict[int, dict[int, int]]
+) -> dict[int, int]:
+
+    operations = program["operations"]
+    successors = {op["id"]: [] for op in operations}
+
+    # Reverse predecessor edges to find successors.
+    for op_id, predecessors in dependencies.items():
+        for pred_id, delay in predecessors.items():
+            successors[pred_id].append((op_id, delay))
+
+    priorities = {}
+
+    # Operations are already in topological order.
+    # Traverse backwards so successor priorities are available.
+    for operation in reversed(operations):
+        op_id = operation["id"]
+        latency = machine.OP_SPECS[operation["op"]]["latency"]
+
+        priorities[op_id] = max(
+            [latency] + [
+                delay + priorities[succ_id]
+                for succ_id, delay in successors[op_id]
+            ]
+        )
+
+    return priorities
+
+
 def schedule_operations(program: dict) -> list[dict]:
     operations = program["operations"]
     dependencies = build_dependencies(program)
+    priorities = compute_priorities(program, dependencies)
 
     unscheduled = {op["id"] for op in operations}
     issue_cycles = {}
@@ -53,7 +85,7 @@ def schedule_operations(program: dict) -> list[dict]:
     while unscheduled:
         bundle = {}
 
-        for op_id in sorted(unscheduled):
+        for op_id in sorted(unscheduled, key=lambda op_id: (-priorities[op_id], op_id)):
             operation = operations[op_id]
             spec = machine.OP_SPECS[operation["op"]]
             engine = spec["engine"]
