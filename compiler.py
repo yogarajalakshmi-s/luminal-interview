@@ -72,10 +72,14 @@ def compute_priorities(
     return priorities
 
 
-def schedule_operations(program: dict) -> list[dict]:
+def schedule_operations(program: dict, strategy: str = "critical_path") -> list[dict]:
     operations = program["operations"]
     dependencies = build_dependencies(program)
-    priorities = compute_priorities(program, dependencies)
+    
+    if strategy == "critical_path":
+        priorities = compute_priorities(program, dependencies)
+    else:
+        priorities = {op["id"]: 0 for op in operations}
 
     unscheduled = {op["id"] for op in operations}
     issue_cycles = {}
@@ -204,13 +208,41 @@ def allocate_scratch(
 
 
 def compile_program(program: dict) -> dict:
-    """Compile one validated IR program into scratch allocations and bundles."""
+    """Compile using the best available scheduling strategy."""
 
-    bundles = schedule_operations(program)
-    intervals = compute_live_intervals(program, bundles)
-    scratch = allocate_scratch(intervals)
+    best_compilation = None
+    best_cost = float("inf")
 
-    return {"scratch": scratch, "bundles": bundles}
+    for strategy in ("source_order", "critical_path"):
+        bundles = schedule_operations(program, strategy)
+        intervals = compute_live_intervals(program, bundles)
+
+        try:
+            scratch = allocate_scratch(intervals)
+        except machine.CompileError:
+            continue
+
+        footprint = max(
+            (
+                scratch[name] + width
+                for name, (_, _, width) in intervals.items()
+            ),
+            default=0,
+        )
+
+        cost = len(bundles) * footprint
+
+        if cost < best_cost:
+            best_cost = cost
+            best_compilation = {
+                "scratch": scratch,
+                "bundles": bundles,
+            }
+
+    if best_compilation is None:
+        raise machine.CompileError("No feasible compilation found")
+
+    return best_compilation
 
 
 def main(argv: list[str]) -> int:
